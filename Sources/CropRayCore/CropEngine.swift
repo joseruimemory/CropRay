@@ -15,7 +15,15 @@ public enum CropPreset: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .blog: return "BLOGUE"
         case .square: return "QUADRADO"
-        case .custom: return "CUSTOM"
+        case .custom: return "PERSONALIZADO"
+        }
+    }
+
+    public var displayName: String {
+        switch self {
+        case .blog: return "Blogue"
+        case .square: return "Quadrado"
+        case .custom: return "Personalizado"
         }
     }
 
@@ -163,6 +171,10 @@ public struct CropResult: Sendable {
     public let targetHeight: Int
     public let outputBytes: Int64
     public let usedSaliency: Bool
+    public let usedManualFocus: Bool
+    public let appliedFocusCenter: CGPoint
+    public let target: CropTarget
+    public let format: CropFormat
 }
 
 public enum CropError: LocalizedError {
@@ -174,7 +186,7 @@ public enum CropError: LocalizedError {
         switch self {
         case .unreadableImage(let u): return "Não foi possível ler a imagem: \(u.lastPathComponent)"
         case .renderFailed: return "Falha ao renderizar o recorte exacto."
-        case .writeFailed(let u): return "Não foi possível gravar: \(u.lastPathComponent)"
+        case .writeFailed(let u): return "Não foi possível guardar: \(u.lastPathComponent)"
         }
     }
 }
@@ -288,22 +300,37 @@ public enum CropEngine {
         target: CropTarget,
         focus: CropFocus = .smart,
         format: CropFormat = .jpeg,
-        outputDirectory: URL? = nil
+        focusOverride: CGPoint? = nil,
+        outputDirectory: URL? = nil,
+        preloadedSource: CGImage? = nil
     ) throws -> CropResult {
-        guard let source = loadOrientedImage(from: url) else {
+        guard let source = preloadedSource ?? loadOrientedImage(from: url) else {
             throw CropError.unreadableImage(url)
         }
 
         let finalSize = target.resolvedSize(forSourceWidth: source.width, sourceHeight: source.height)
         let workingImage: CGImage
         let usedSaliency: Bool
+        let usedManualFocus: Bool
+        let appliedFocusCenter: CGPoint
 
         if target.preserveAspect {
             workingImage = source
             usedSaliency = false
+            usedManualFocus = false
+            appliedFocusCenter = CGPoint(x: 0.5, y: 0.5)
         } else {
-            let saliencyPoint: CGPoint? = (focus == .smart) ? detectFocalCenter(in: source) : nil
-            let center = saliencyPoint ?? CGPoint(x: 0.5, y: 0.5)
+            let center: CGPoint
+            if let manual = focusOverride {
+                center = manual
+                usedSaliency = false
+                usedManualFocus = true
+            } else {
+                let saliencyPoint: CGPoint? = (focus == .smart) ? detectFocalCenter(in: source) : nil
+                center = saliencyPoint ?? CGPoint(x: 0.5, y: 0.5)
+                usedSaliency = saliencyPoint != nil
+                usedManualFocus = false
+            }
             let cropRect = computeCropRect(
                 sourceWidth: source.width,
                 sourceHeight: source.height,
@@ -315,7 +342,10 @@ public enum CropEngine {
                 throw CropError.renderFailed
             }
             workingImage = cropped
-            usedSaliency = saliencyPoint != nil
+            appliedFocusCenter = CGPoint(
+                x: cropRect.midX / CGFloat(max(1, source.width)),
+                y: cropRect.midY / CGFloat(max(1, source.height))
+            )
         }
 
         let cs = CGColorSpace(name: CGColorSpace.sRGB)!
@@ -365,7 +395,11 @@ public enum CropEngine {
             targetWidth: finalSize.width,
             targetHeight: finalSize.height,
             outputBytes: bytes,
-            usedSaliency: usedSaliency
+            usedSaliency: usedSaliency,
+            usedManualFocus: usedManualFocus,
+            appliedFocusCenter: appliedFocusCenter,
+            target: target,
+            format: format
         )
     }
 }

@@ -12,7 +12,7 @@ cp -f "$BIN/CropRayApp" "$APP/Contents/MacOS/CropRay"
 cp -f Resources/Info.plist "$APP/Contents/Info.plist"
 
 if [ -d Resources/PrivateIcons/AppIcon.icon ]; then
-  xcrun actool Resources/PrivateIcons/AppIcon.icon --compile "$APP/Contents/Resources" --platform macosx \
+  xcrun actool "$PWD/Resources/PrivateIcons/AppIcon.icon" --compile "$PWD/$APP/Contents/Resources" --platform macosx \
     --minimum-deployment-target 14.0 --app-icon AppIcon \
     --output-partial-info-plist "$(mktemp -d)/partial.plist" >/dev/null
   cp -f Resources/PrivateIcons/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"

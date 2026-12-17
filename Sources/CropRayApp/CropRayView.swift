@@ -6,11 +6,7 @@ import UniformTypeIdentifiers
 struct CropRayView: View {
     @Bindable var vm: CropRayViewModel
     @State private var isDropTargeted = false
-    @State private var peekingOriginal = false
-    @State private var draftWidth = "1600"
-    @State private var draftHeight = "1066"
-    @State private var draftPreserveAspect = true
-    @State private var isSyncingFields = false
+    @State private var liveDragFocus: CGPoint? = nil
 
     var body: some View {
         ZStack {
@@ -26,7 +22,9 @@ struct CropRayView: View {
             .background(CRTheme.chassisGradient)
 
             CRMatteGrainOverlay()
+            #if DEBUG
             CRDebugGridOverlay()
+            #endif
         }
         .frame(width: CRTheme.windowWidth, height: CRTheme.windowHeight)
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
@@ -43,6 +41,13 @@ struct CropRayView: View {
 
     // MARK: - Top Instrument Strip (40 pt)
 
+    private var ledColor: Color {
+        if vm.isZapping { return CRTheme.rayVermilion }
+        if vm.currentResult != nil && !vm.needsZap { return CRTheme.plasmaMint }
+        if vm.sourceURL != nil { return CRTheme.rayAmber }
+        return CRTheme.inkMuted.opacity(0.45)
+    }
+
     private var topDeck: some View {
         HStack(spacing: 6) {
             ZStack {
@@ -51,11 +56,7 @@ struct CropRayView: View {
                     .frame(width: 10, height: 10)
                     .overlay(Circle().strokeBorder(CRTheme.hairlineStrong, lineWidth: 0.75))
                 Circle()
-                    .fill(
-                        vm.isZapping ? CRTheme.rayVermilion :
-                        (vm.currentResult != nil ? CRTheme.plasmaMint :
-                         (vm.sourceURL != nil ? CRTheme.rayAmber : CRTheme.inkMuted.opacity(0.45)))
-                    )
+                    .fill(ledColor)
                     .frame(width: 5.5, height: 5.5)
             }
 
@@ -181,32 +182,61 @@ struct CropRayView: View {
     private var artworkStage: some View {
         VStack(spacing: 0) {
             ZStack {
-                let shown = peekingOriginal ? vm.originalPreview : (vm.croppedPreview ?? vm.originalPreview)
-                if let img = shown {
-                    let imgView = Image(nsImage: img)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(CRTheme.hairlineStrong, lineWidth: 0.75)
-                        )
-                        .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
+                if !vm.peekingOriginal,
+                   vm.canPanCrop,
+                   let orig = vm.originalPreview,
+                   let src = vm.sourcePixelSize,
+                   let dst = vm.resolvedTargetSize {
+                    reframeableCropCanvas(original: orig, sourceSize: src, targetSize: dst)
                         .padding(14)
+                } else {
+                    let shown = vm.peekingOriginal ? vm.originalPreview : (vm.croppedPreview ?? vm.originalPreview)
+                    if let img = shown {
+                        let imgView = Image(nsImage: img)
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(CRTheme.hairlineStrong, lineWidth: 0.75)
+                            )
+                            .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
+                            .padding(14)
 
-                    if let outURL = vm.currentResult?.outputURL, !peekingOriginal {
-                        imgView.draggable(outURL)
-                    } else {
-                        imgView
+                        if let outURL = vm.currentResult?.outputURL, !vm.peekingOriginal {
+                            imgView.draggable(outURL)
+                        } else {
+                            imgView
+                        }
                     }
                 }
 
                 VStack {
                     HStack {
-                        if let res = vm.currentResult {
-                            Text(peekingOriginal
-                                 ? "ORIG · \(res.sourceWidth)×\(res.sourceHeight)"
-                                 : "\(res.targetWidth)×\(res.targetHeight) · \(res.usedSaliency ? "SALIÊNCIA" : "CENTRO")")
+                        if vm.currentResult == nil || vm.peekingOriginal {
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(CRTheme.rayAmber)
+                                    .frame(width: 6, height: 6)
+                                if let src = vm.sourcePixelSize {
+                                    Text("ORIGINAL · \(src.width)×\(src.height)")
+                                        .font(.system(size: 9.2, weight: .bold, design: .monospaced))
+                                        .foregroundColor(.white)
+                                } else {
+                                    Text("ORIGINAL")
+                                        .font(.system(size: 9.2, weight: .bold, design: .monospaced))
+                                        .foregroundColor(.white)
+                                }
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(Color.black.opacity(0.68)))
+                        } else if let res = vm.currentResult {
+                            let modeTag: String = {
+                                if liveDragFocus != nil || res.usedManualFocus { return "MANUAL" }
+                                return res.usedSaliency ? "SALIÊNCIA" : "CENTRO"
+                            }()
+                            Text("\(res.targetWidth)×\(res.targetHeight) · \(modeTag)")
                                 .font(.system(size: 9.5, weight: .bold, design: .monospaced))
                                 .foregroundColor(.white)
                                 .padding(.horizontal, 8)
@@ -223,21 +253,31 @@ struct CropRayView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             HStack(spacing: 6) {
-                Text(vm.currentResult?.outputURL.lastPathComponent ?? vm.sourceURL?.lastPathComponent ?? "")
+                let fileLabel = Text(vm.currentResult?.outputURL.lastPathComponent ?? vm.sourceURL?.lastPathComponent ?? "")
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundColor(CRTheme.inkSoft)
                     .lineLimit(1)
                     .truncationMode(.middle)
 
+                if let outURL = vm.currentResult?.outputURL {
+                    fileLabel
+                        .draggable(outURL)
+                        .help("Arrasta o nome para exportar o ficheiro para o Finder ou outra app")
+                } else {
+                    fileLabel
+                }
+
                 Spacer(minLength: 4)
 
                 Button {
-                    peekingOriginal.toggle()
+                    vm.togglePeekOriginal()
                 } label: {
-                    Text(peekingOriginal ? "CORTE" : "ORIG")
+                    Text(vm.peekingOriginal ? "CORTE" : "ORIG")
                         .font(.system(size: 9, weight: .semibold, design: .monospaced))
                 }
-                .buttonStyle(CRKeycapButtonStyle(isActive: peekingOriginal, isCompact: true))
+                .buttonStyle(CRKeycapButtonStyle(isActive: vm.peekingOriginal, isCompact: true))
+                .disabled(vm.currentResult == nil)
+                .help("Comparar com o original (Espaço)")
 
                 Button {
                     vm.copyCurrentToClipboard()
@@ -264,12 +304,106 @@ struct CropRayView: View {
                     Image(systemName: "xmark")
                 }
                 .buttonStyle(CRKeycapButtonStyle(isCompact: true))
-                .help("Limpar câmara")
+                .help("Limpar câmara (⌘⌫)")
             }
             .padding(.horizontal, CRTheme.margin)
             .frame(height: 40)
             .background(CRTheme.chassis.opacity(0.65))
             .overlay(alignment: .top) { hairline }
+        }
+    }
+
+    /// Moldura interactiva ao píxel: arrastar a fotografia desliza-a ao vivo dentro da proporção alvo;
+    /// duplo clique repõe o foco automático (Saliência/Centro).
+    private func reframeableCropCanvas(
+        original: NSImage,
+        sourceSize: (width: Int, height: Int),
+        targetSize: (width: Int, height: Int)
+    ) -> some View {
+        GeometryReader { geo in
+            let availW = max(1, geo.size.width)
+            let availH = max(1, geo.size.height)
+            let targetAspect = CGFloat(targetSize.width) / CGFloat(max(1, targetSize.height))
+            let frameW = min(availW, availH * targetAspect)
+            let frameH = frameW / targetAspect
+
+            let displayFocus = liveDragFocus ?? vm.activeFocusCenter
+            let cropRect = CropEngine.computeCropRect(
+                sourceWidth: sourceSize.width,
+                sourceHeight: sourceSize.height,
+                targetWidth: targetSize.width,
+                targetHeight: targetSize.height,
+                focusCenter: displayFocus
+            )
+            let scale = frameW / max(1, cropRect.width)
+            let imgW = CGFloat(sourceSize.width) * scale
+            let imgH = CGFloat(sourceSize.height) * scale
+
+            ZStack(alignment: .topLeading) {
+                Image(nsImage: original)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: imgW, height: imgH)
+                    .offset(x: -cropRect.minX * scale, y: -cropRect.minY * scale)
+
+                if liveDragFocus != nil {
+                    Path { p in
+                        for i in 1...2 {
+                            let x = frameW * CGFloat(i) / 3.0
+                            p.move(to: CGPoint(x: x, y: 0))
+                            p.addLine(to: CGPoint(x: x, y: frameH))
+                            let y = frameH * CGFloat(i) / 3.0
+                            p.move(to: CGPoint(x: 0, y: y))
+                            p.addLine(to: CGPoint(x: frameW, y: y))
+                        }
+                    }
+                    .stroke(Color.white.opacity(0.55), lineWidth: 0.7)
+                    .allowsHitTesting(false)
+                }
+                CropPanGestureSurface(
+                    onDragChanged: { translation in
+                        let baseRect = CropEngine.computeCropRect(
+                            sourceWidth: sourceSize.width,
+                            sourceHeight: sourceSize.height,
+                            targetWidth: targetSize.width,
+                            targetHeight: targetSize.height,
+                            focusCenter: vm.activeFocusCenter
+                        )
+                        let sw = CGFloat(sourceSize.width)
+                        let sh = CGFloat(sourceSize.height)
+                        let maxX = max(0, sw - baseRect.width)
+                        let maxY = max(0, sh - baseRect.height)
+                        let newX = min(maxX, max(0, baseRect.minX - translation.width / max(0.0001, scale)))
+                        let newY = min(maxY, max(0, baseRect.minY - translation.height / max(0.0001, scale)))
+                        liveDragFocus = CGPoint(
+                            x: (newX + baseRect.width * 0.5) / max(1, sw),
+                            y: (newY + baseRect.height * 0.5) / max(1, sh)
+                        )
+                    },
+                    onDragEnded: {
+                        if let finalFocus = liveDragFocus {
+                            liveDragFocus = nil
+                            vm.reframeCurrent(to: finalFocus)
+                        }
+                    },
+                    onDoubleClick: {
+                        liveDragFocus = nil
+                        vm.resetManualFraming()
+                    }
+                )
+                .frame(width: frameW, height: frameH)
+            }
+            .frame(width: frameW, height: frameH, alignment: .topLeading)
+            .clipped()
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(liveDragFocus != nil ? CRTheme.rayVermilion : CRTheme.hairlineStrong, lineWidth: liveDragFocus != nil ? 1.25 : 0.75)
+                    .allowsHitTesting(false)
+            )
+            .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
+            .position(x: geo.size.width / 2, y: geo.size.height / 2)
+            .help("Arrasta a fotografia para reenquadrar · Duplo clique repõe o foco automático")
         }
     }
 
@@ -344,26 +478,29 @@ struct CropRayView: View {
                     let subLabel = (preset == .custom) ? vm.customTarget.displayLabel : preset.subtitle
                     Button {
                         if preset == .custom {
-                            openCustomEditor()
+                            vm.openCustomEditor()
                         } else {
                             vm.selectPreset(preset)
                         }
                     } label: {
                         VStack(spacing: 2) {
-                            HStack(spacing: 4) {
+                            HStack(spacing: 3) {
                                 Circle()
                                     .fill(isSelected ? CRTheme.rayVermilion : CRTheme.hairlineStrong)
                                     .frame(width: 5, height: 5)
                                 Text(preset.title)
-                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                    .tracking(0.6)
+                                    .font(.system(size: preset == .custom ? 8.6 : 10, weight: .bold, design: .monospaced))
+                                    .tracking(preset == .custom ? 0.2 : 0.6)
                                     .foregroundColor(isSelected ? CRTheme.ink : CRTheme.inkSoft)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.75)
                                 if preset == .custom {
                                     Image(systemName: "slider.horizontal.3")
-                                        .font(.system(size: 8, weight: .semibold))
+                                        .font(.system(size: 7.5, weight: .semibold))
                                         .foregroundColor(isSelected ? CRTheme.rayVermilion : CRTheme.inkMuted)
                                 }
                             }
+                            .padding(.horizontal, 4)
                             Text(subLabel)
                                 .font(.system(size: 8.5, design: .monospaced))
                                 .foregroundColor(CRTheme.inkMuted)
@@ -381,7 +518,7 @@ struct CropRayView: View {
                         )
                     }
                     .buttonStyle(.plain)
-                    .help(preset == .custom ? "Editar medida personalizada L×A e proporção (⌘K)" : "\(preset.title) · \(preset.subtitle)")
+                    .help(preset == .custom ? "Editar medida personalizada L×A e proporção (⌘K)" : "\(preset.displayName) · \(preset.subtitle)")
                 }
             }
 
@@ -396,30 +533,29 @@ struct CropRayView: View {
     private var triggerDeck: some View {
         HStack(spacing: CRTheme.gutter) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(vm.statusBanner != nil ? "SAÍDA" : "RECORTES")
+                Text(vm.needsZap ? "ALTERADO" : (vm.statusBanner != nil ? "SAÍDA" : "RECORTES"))
                     .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
                     .tracking(0.9)
-                    .foregroundColor(CRTheme.inkMuted)
+                    .foregroundColor(vm.needsZap ? CRTheme.rayAmber : CRTheme.inkMuted)
                 Text(vm.statusBanner ?? (vm.lifetimeCrops == 0 ? "Pronto" : "\(vm.lifetimeCrops) prontos"))
-                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                    .foregroundColor(CRTheme.ink)
-                    .lineLimit(1)
+                    .font(.system(size: vm.needsZap ? 9.5 : 10.5, weight: .medium, design: .monospaced))
+                    .foregroundColor(vm.needsZap ? CRTheme.rayAmber : CRTheme.ink)
+                    .lineLimit(vm.needsZap ? 2 : 1)
                     .truncationMode(.tail)
             }
             .frame(width: CRTheme.twoColWidth, alignment: .leading)
             .onTapGesture {
-                openCustomEditor()
+                vm.openCustomEditor()
             }
             .help("Clica para definir largura × altura personalizada (⌘K)")
 
             Button {
-                peekingOriginal = false
                 vm.zapCurrent()
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: vm.isZapping ? "sparkles" : "bolt.fill")
                         .font(.system(size: 11, weight: .bold))
-                    Text(vm.isZapping ? "A CORTAR…" : (vm.currentResult == nil ? "ZAP!" : "RECORTAR"))
+                    Text(vm.isZapping ? "A CORTAR…" : "ZAP!")
                 }
                 .frame(maxWidth: .infinity)
             }
@@ -433,19 +569,10 @@ struct CropRayView: View {
         .frame(height: 60)
     }
 
-    private func openCustomEditor() {
-        isSyncingFields = true
-        draftWidth = vm.customWidth.map(String.init) ?? ""
-        draftHeight = vm.customHeight.map(String.init) ?? ""
-        draftPreserveAspect = vm.customPreserveAspect
-        isSyncingFields = false
-        vm.showingCustomSheet = true
-    }
-
     private var customDimensionsSheet: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("MEDIDA CUSTOM")
+                Text("MEDIDA PERSONALIZADA")
                     .font(.system(size: 11, weight: .bold, design: .monospaced))
                     .tracking(1.0)
                     .foregroundColor(CRTheme.ink)
@@ -462,55 +589,55 @@ struct CropRayView: View {
                     Text("LARGURA (px)")
                         .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
                         .foregroundColor(CRTheme.inkMuted)
-                    TextField("auto", text: $draftWidth)
+                    TextField("auto", text: $vm.draftWidth)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 12, design: .monospaced))
-                        .onChange(of: draftWidth) { _, newVal in
-                            guard !isSyncingFields, draftPreserveAspect, let src = vm.sourcePixelSize, src.width > 0,
+                        .onChange(of: vm.draftWidth) { _, newVal in
+                            guard !vm.isSyncingFields, vm.draftPreserveAspect, let src = vm.sourcePixelSize, src.width > 0,
                                   let w = Int(newVal.trimmingCharacters(in: .whitespaces)), w > 0 else { return }
-                            isSyncingFields = true
-                            draftHeight = "\(max(1, Int((Double(w) * Double(src.height) / Double(src.width)).rounded())))"
-                            isSyncingFields = false
+                            vm.isSyncingFields = true
+                            vm.draftHeight = "\(max(1, Int((Double(w) * Double(src.height) / Double(src.width)).rounded())))"
+                            vm.isSyncingFields = false
                         }
                 }
 
                 VStack(spacing: 2) {
                     Spacer().frame(height: 14)
                     Button {
-                        draftPreserveAspect.toggle()
+                        vm.draftPreserveAspect.toggle()
                     } label: {
-                        Image(systemName: draftPreserveAspect ? "lock.fill" : "lock.open")
+                        Image(systemName: vm.draftPreserveAspect ? "lock.fill" : "lock.open")
                             .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(draftPreserveAspect ? CRTheme.rayVermilion : CRTheme.inkMuted)
+                            .foregroundColor(vm.draftPreserveAspect ? CRTheme.rayVermilion : CRTheme.inkMuted)
                             .frame(width: 26, height: 24)
                     }
                     .buttonStyle(CRKeycapButtonStyle(isActive: false, isCompact: true))
-                    .help(draftPreserveAspect ? "A manter proporção original" : "Recorte exacto L×A (livre)")
+                    .help(vm.draftPreserveAspect ? "A manter proporção original" : "Recorte exacto L×A (livre)")
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text("ALTURA (px)")
                         .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
                         .foregroundColor(CRTheme.inkMuted)
-                    TextField("auto", text: $draftHeight)
+                    TextField("auto", text: $vm.draftHeight)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 12, design: .monospaced))
-                        .onChange(of: draftHeight) { _, newVal in
-                            guard !isSyncingFields, draftPreserveAspect, let src = vm.sourcePixelSize, src.height > 0,
+                        .onChange(of: vm.draftHeight) { _, newVal in
+                            guard !vm.isSyncingFields, vm.draftPreserveAspect, let src = vm.sourcePixelSize, src.height > 0,
                                   let h = Int(newVal.trimmingCharacters(in: .whitespaces)), h > 0 else { return }
-                            isSyncingFields = true
-                            draftWidth = "\(max(1, Int((Double(h) * Double(src.width) / Double(src.height)).rounded())))"
-                            isSyncingFields = false
+                            vm.isSyncingFields = true
+                            vm.draftWidth = "\(max(1, Int((Double(h) * Double(src.width) / Double(src.height)).rounded())))"
+                            vm.isSyncingFields = false
                         }
                 }
             }
 
-            Toggle(isOn: $draftPreserveAspect) {
+            Toggle(isOn: $vm.draftPreserveAspect) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Manter proporção")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundColor(CRTheme.ink)
-                    Text(draftPreserveAspect
+                    Text(vm.draftPreserveAspect
                          ? "Escala proporcionalmente sem cortar (podes deixar um campo vazio)."
                          : "Recorte exacto L×A (cover-fill sem distorção).")
                         .font(.system(size: 9.5))
@@ -524,9 +651,9 @@ struct CropRayView: View {
                 Button("Cancelar") { vm.showingCustomSheet = false }
                     .buttonStyle(CRKeycapButtonStyle(isCompact: true))
                 Button("Aplicar") {
-                    let w = Int(draftWidth.trimmingCharacters(in: .whitespaces))
-                    let h = Int(draftHeight.trimmingCharacters(in: .whitespaces))
-                    vm.applyCustomDimensions(width: w, height: h, preserveAspect: draftPreserveAspect)
+                    let w = Int(vm.draftWidth.trimmingCharacters(in: .whitespaces))
+                    let h = Int(vm.draftHeight.trimmingCharacters(in: .whitespaces))
+                    vm.applyCustomDimensions(width: w, height: h, preserveAspect: vm.draftPreserveAspect)
                 }
                 .buttonStyle(CRKeycapButtonStyle(isActive: true, isCompact: true))
             }
@@ -543,7 +670,7 @@ struct CropRayView: View {
                 if let data = item as? Data { url = URL(dataRepresentation: data, relativeTo: nil) }
                 else if let u = item as? URL { url = u }
                 if let url {
-                    Task { @MainActor in vm.loadSourceURL(url, autoFire: true) }
+                    Task { @MainActor in vm.loadSourceURL(url, autoFire: false) }
                 }
             }
             return true
@@ -559,5 +686,74 @@ private struct CRChamberFlash: View {
             .fill(CRTheme.rayVermilion.opacity(0.32))
             .opacity(opacity)
             .onAppear { withAnimation(.easeOut(duration: 0.22)) { opacity = 0 } }
+    }
+}
+
+/// Superfície AppKit nativa com `mouseDownCanMoveWindow = false` para arrastar a imagem dentro do recorte
+/// sem que `window.isMovableByWindowBackground = true` arraste a janela inteira.
+private struct CropPanGestureSurface: NSViewRepresentable {
+    var onDragChanged: (CGSize) -> Void
+    var onDragEnded: () -> Void
+    var onDoubleClick: () -> Void
+
+    func makeNSView(context: Context) -> PanSurfaceNSView {
+        let view = PanSurfaceNSView()
+        view.onDragChanged = onDragChanged
+        view.onDragEnded = onDragEnded
+        view.onDoubleClick = onDoubleClick
+        return view
+    }
+
+    func updateNSView(_ nsView: PanSurfaceNSView, context: Context) {
+        nsView.onDragChanged = onDragChanged
+        nsView.onDragEnded = onDragEnded
+        nsView.onDoubleClick = onDoubleClick
+    }
+
+    final class PanSurfaceNSView: NSView {
+        var onDragChanged: ((CGSize) -> Void)?
+        var onDragEnded: (() -> Void)?
+        var onDoubleClick: (() -> Void)?
+
+        private var dragStartWindowPoint: NSPoint?
+        private var isDragging = false
+
+        override var mouseDownCanMoveWindow: Bool { false }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func resetCursorRects() {
+            super.resetCursorRects()
+            addCursorRect(bounds, cursor: isDragging ? .closedHand : .openHand)
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            if event.clickCount == 2 {
+                dragStartWindowPoint = nil
+                isDragging = false
+                onDoubleClick?()
+                return
+            }
+            dragStartWindowPoint = event.locationInWindow
+            isDragging = true
+            NSCursor.closedHand.set()
+            window?.invalidateCursorRects(for: self)
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let start = dragStartWindowPoint else { return }
+            let cur = event.locationInWindow
+            // AppKit window Y cresce para cima; em coordenadas de imagem/SwiftUI Y cresce para baixo.
+            let translation = CGSize(width: cur.x - start.x, height: start.y - cur.y)
+            onDragChanged?(translation)
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            guard dragStartWindowPoint != nil else { return }
+            dragStartWindowPoint = nil
+            isDragging = false
+            NSCursor.openHand.set()
+            window?.invalidateCursorRects(for: self)
+            onDragEnded?()
+        }
     }
 }

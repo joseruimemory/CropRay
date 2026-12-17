@@ -13,6 +13,7 @@ final class CRSoundEngine {
     private let format: AVAudioFormat
     private var isSetup = false
     private var bufferCache: [String: AVAudioPCMBuffer] = [:]
+    private var idleStopTask: Task<Void, Never>?
 
     var isMuted: Bool = false
 
@@ -34,14 +35,27 @@ final class CRSoundEngine {
         if !engine.isRunning {
             try? engine.start()
         }
+        guard engine.isRunning else { return }
         for p in players where !p.isPlaying {
             p.play()
         }
     }
 
+    private func scheduleIdleStop() {
+        idleStopTask?.cancel()
+        idleStopTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            for p in self.players { p.stop() }
+            if self.engine.isRunning { self.engine.stop() }
+        }
+    }
+
     private func playCached(_ key: String, build: () -> AVAudioPCMBuffer) {
         guard !isMuted else { return }
+        idleStopTask?.cancel()
         ensureStarted()
+        guard engine.isRunning else { return }
         let buffer = bufferCache[key] ?? {
             let b = build()
             bufferCache[key] = b
@@ -50,6 +64,7 @@ final class CRSoundEngine {
         let player = players[nextPlayerIndex]
         nextPlayerIndex = (nextPlayerIndex + 1) % players.count
         player.scheduleBuffer(buffer, at: nil, options: .interrupts, completionHandler: nil)
+        scheduleIdleStop()
     }
 
     func playArm() { playCached("arm") { Self.makeArmBuffer(format: self.format) } }

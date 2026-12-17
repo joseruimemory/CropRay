@@ -60,6 +60,7 @@ enum CRTheme {
     static let windowHeight: CGFloat = 480
 }
 
+#if DEBUG
 @Observable
 @MainActor
 final class CRGridDebug {
@@ -120,6 +121,7 @@ struct CRDebugGridOverlay: View {
         }
     }
 }
+#endif
 
 enum CRGrainCache {
     static let tile256: NSImage = {

@@ -82,9 +82,13 @@ final class DesktopCropGun {
         }
         windows.first(where: { $0.frame.contains(NSEvent.mouseLocation) })?.makeKey()
 
-        let handler: (NSEvent) -> Void = { e in
+        let handleKey: (NSEvent) -> Bool = { e in
+            let code = Int(e.keyCode)
+            guard [kVK_Escape, kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3].contains(code) else {
+                return false
+            }
             Task { @MainActor in
-                switch Int(e.keyCode) {
+                switch code {
                 case kVK_Escape: DesktopCropGun.shared.putDown()
                 case kVK_ANSI_1: DesktopCropGun.shared.selectPreset(.blog)
                 case kVK_ANSI_2: DesktopCropGun.shared.selectPreset(.square)
@@ -92,17 +96,18 @@ final class DesktopCropGun {
                 default: break
                 }
             }
+            return true
         }
         keyMonitors = [
-            NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: handler) as Any,
-            NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in handler(e); return e } as Any
+            NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { e in _ = handleKey(e) } as Any,
+            NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in handleKey(e) ? nil : e } as Any
         ]
         aiming = true
         CRSoundEngine.shared.playArm()
     }
 
     private func selectPreset(_ preset: CropPreset) {
-        viewModel?.selectPreset(preset)
+        viewModel?.selectPreset(preset, allowSheet: false)
         refreshHUD()
     }
 
@@ -123,7 +128,7 @@ final class DesktopCropGun {
             let f = mainWin.frame
             if hypot(f.midX - target.x, f.midY - target.y) > 160 { return NSPoint(x: f.midX, y: f.midY) }
         }
-        let screen = NSScreen.screens.first(where: { $0.frame.contains(target) }) ?? NSScreen.main ?? NSScreen.screens[0]
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(target) }) ?? NSScreen.main ?? NSScreen.screens.first else { return target }
         let sf = screen.frame
         let rightCorner = NSPoint(x: sf.maxX - 36, y: sf.minY + 36)
         return hypot(rightCorner.x - target.x, rightCorner.y - target.y) < 260
@@ -167,6 +172,7 @@ final class DesktopCropGun {
                 }()
                 CRLaserFX.fireCropBeam(from: origin, to: point, aspect: aspect)
                 vm.zapDesktopURL(url) { result in
+                    self.firing = false
                     switch result {
                     case .success(let r):
                         let label = "\(r.targetWidth)×\(r.targetHeight) · \(r.outputURL.lastPathComponent)"
@@ -190,8 +196,8 @@ final class DesktopCropGun {
                     (self.windows.first(where: { $0.frame.contains(point) })?.contentView as? CRAimView)?
                         .tell(why, isError: true)
                 }
+                self.firing = false
             }
-            self.firing = false
         }
     }
 
@@ -628,7 +634,7 @@ private enum CRLaserFX {
     }
 
     static func fireCropBeam(from originScreen: NSPoint, to targetScreen: NSPoint, aspect: CGFloat) {
-        let screen = NSScreen.screens.first(where: { $0.frame.contains(targetScreen) }) ?? NSScreen.main ?? NSScreen.screens[0]
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(targetScreen) }) ?? NSScreen.main ?? NSScreen.screens.first else { return }
         let w = makeOverlayWindow(frame: screen.frame)
         guard let root = w.contentView?.layer else { return }
 

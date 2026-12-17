@@ -84,4 +84,35 @@ final class CropEngineTests: XCTestCase {
         XCTAssertEqual(wRes.targetWidth, 1200)
         XCTAssertEqual(wRes.targetHeight, 900)
     }
+
+    func testManualFocusOverrideReframesOutput() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("CropRayManualTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 2000x1000: esquerda azul, direita vermelha
+        let src = dir.appendingPathComponent("split.png")
+        let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+        let ctx = CGContext(data: nil, width: 2000, height: 1000, bitsPerComponent: 8, bytesPerRow: 0, space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.setFillColor(CGColor(colorSpace: cs, components: [0.1, 0.2, 0.9, 1])!)
+        ctx.fill(CGRect(x: 0, y: 0, width: 1000, height: 1000))
+        ctx.setFillColor(CGColor(colorSpace: cs, components: [0.9, 0.1, 0.1, 1])!)
+        ctx.fill(CGRect(x: 1000, y: 0, width: 1000, height: 1000))
+        let img = ctx.makeImage()!
+        let dest = CGImageDestinationCreateWithURL(src as CFURL, UTType.png.identifier as CFString, 1, nil)!
+        CGImageDestinationAddImage(dest, img, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+
+        let rightRes = try CropEngine.crop(
+            url: src,
+            target: CropPreset.square.target,
+            focus: .center,
+            format: .png,
+            focusOverride: CGPoint(x: 0.95, y: 0.5),
+            outputDirectory: dir
+        )
+        XCTAssertTrue(rightRes.usedManualFocus)
+        XCTAssertFalse(rightRes.usedSaliency)
+        XCTAssertEqual(rightRes.appliedFocusCenter.x, 0.75, accuracy: 0.01)
+    }
 }
