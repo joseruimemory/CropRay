@@ -772,6 +772,10 @@ final class CropRayViewModel {
         }()
 
         let panel = NSSavePanel()
+        let tmpPath = FileManager.default.temporaryDirectory.standardizedFileURL.path
+        if let src = sourceURL, !src.standardizedFileURL.path.hasPrefix(tmpPath) {
+            panel.directoryURL = src.deletingLastPathComponent()
+        }
         panel.allowedContentTypes = [contentType]
         panel.nameFieldStringValue = suggestedName
         if panel.runModal() == .OK, let dst = panel.url {
