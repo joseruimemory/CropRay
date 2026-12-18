@@ -4,14 +4,34 @@ import CropRayCore
 import Foundation
 import UniformTypeIdentifiers
 
+struct CropRaySnapshot {
+    let selectedPreset: CropPreset
+    let customWidth: Int?
+    let customHeight: Int?
+    let customPreserveAspect: Bool
+    let selectedFocus: CropFocus
+    let selectedFormat: CropFormat
+    let manualFocusCenter: CGPoint?
+    let activeFocusCenter: CGPoint
+    let currentResult: CropResult?
+    let croppedPreview: NSImage?
+    let savedURL: URL?
+    let needsZap: Bool
+    let peekingOriginal: Bool
+    let statusBanner: String?
+}
+
 @Observable
 @MainActor
 final class CropRayViewModel {
+    static let maxHistoryDepth = 15
+
     private var isBootstrapping = true
+    private var isRestoringHistory = false
 
     var selectedPreset: CropPreset = .blog {
         didSet {
-            guard !isBootstrapping, oldValue != selectedPreset else { return }
+            guard !isBootstrapping, !isRestoringHistory, oldValue != selectedPreset else { return }
             UserDefaults.standard.set(selectedPreset.rawValue, forKey: "cropray.preset")
             CRSoundEngine.shared.playClick(pitch: selectedPreset.sonicPitchMultiplier)
             markParametersChangedIfNeeded()
@@ -20,35 +40,35 @@ final class CropRayViewModel {
     }
     var customWidth: Int? = 1600 {
         didSet {
-            guard !isBootstrapping, oldValue != customWidth else { return }
+            guard !isBootstrapping, !isRestoringHistory, oldValue != customWidth else { return }
             UserDefaults.standard.set(customWidth ?? 0, forKey: "cropray.customW")
             DesktopCropGun.shared.refreshHUD()
         }
     }
     var customHeight: Int? = 1066 {
         didSet {
-            guard !isBootstrapping, oldValue != customHeight else { return }
+            guard !isBootstrapping, !isRestoringHistory, oldValue != customHeight else { return }
             UserDefaults.standard.set(customHeight ?? 0, forKey: "cropray.customH")
             DesktopCropGun.shared.refreshHUD()
         }
     }
     var customPreserveAspect: Bool = true {
         didSet {
-            guard !isBootstrapping, oldValue != customPreserveAspect else { return }
+            guard !isBootstrapping, !isRestoringHistory, oldValue != customPreserveAspect else { return }
             UserDefaults.standard.set(customPreserveAspect, forKey: "cropray.preserveAspect")
             DesktopCropGun.shared.refreshHUD()
         }
     }
     var selectedFocus: CropFocus = .smart {
         didSet {
-            guard !isBootstrapping, oldValue != selectedFocus else { return }
+            guard !isBootstrapping, !isRestoringHistory, oldValue != selectedFocus else { return }
             CRSoundEngine.shared.playClick(pitch: 1.06)
             markParametersChangedIfNeeded()
         }
     }
     var selectedFormat: CropFormat = .jpeg {
         didSet {
-            guard !isBootstrapping, oldValue != selectedFormat else { return }
+            guard !isBootstrapping, !isRestoringHistory, oldValue != selectedFormat else { return }
             CRSoundEngine.shared.playClick(pitch: 0.96)
             markParametersChangedIfNeeded()
         }
@@ -81,6 +101,10 @@ final class CropRayViewModel {
     var draftPreserveAspect: Bool = true
     var isSyncingFields: Bool = false
 
+    private(set) var undoStack: [CropRaySnapshot] = []
+    private(set) var redoStack: [CropRaySnapshot] = []
+
+    private var isReframing: Bool = false
     private var zapGeneration: UInt64 = 0
     private var zapTask: Task<Void, Never>?
     private var flashTask: Task<Void, Never>?
@@ -128,6 +152,122 @@ final class CropRayViewModel {
 
     var canZap: Bool { sourceURL != nil }
     var hasResult: Bool { currentResult != nil }
+    var canUndo: Bool { !undoStack.isEmpty }
+    var canRedo: Bool { !redoStack.isEmpty }
+
+    private func makeSnapshot(peekingOverride: Bool? = nil) -> CropRaySnapshot {
+        CropRaySnapshot(
+            selectedPreset: selectedPreset,
+            customWidth: customWidth,
+            customHeight: customHeight,
+            customPreserveAspect: customPreserveAspect,
+            selectedFocus: selectedFocus,
+            selectedFormat: selectedFormat,
+            manualFocusCenter: manualFocusCenter,
+            activeFocusCenter: activeFocusCenter,
+            currentResult: currentResult,
+            croppedPreview: croppedPreview,
+            savedURL: savedURL,
+            needsZap: needsZap,
+            peekingOriginal: peekingOverride ?? peekingOriginal,
+            statusBanner: statusBanner
+        )
+    }
+
+    private func pushUndoSnapshot(peekingOverride: Bool? = nil) {
+        undoStack.append(makeSnapshot(peekingOverride: peekingOverride))
+        if undoStack.count > Self.maxHistoryDepth {
+            undoStack.removeFirst(undoStack.count - Self.maxHistoryDepth)
+        }
+        redoStack.removeAll()
+    }
+
+    private func clearHistory() {
+        undoStack.removeAll()
+        redoStack.removeAll()
+    }
+
+    private func applySnapshot(_ snap: CropRaySnapshot) {
+        isRestoringHistory = true
+        defer { isRestoringHistory = false }
+        selectedPreset = snap.selectedPreset
+        customWidth = snap.customWidth
+        customHeight = snap.customHeight
+        customPreserveAspect = snap.customPreserveAspect
+        selectedFocus = snap.selectedFocus
+        selectedFormat = snap.selectedFormat
+        manualFocusCenter = snap.manualFocusCenter
+        activeFocusCenter = snap.activeFocusCenter
+        currentResult = snap.currentResult
+        if let res = snap.currentResult {
+            croppedPreview = snap.croppedPreview ?? NSImage(contentsOf: res.outputURL)
+        } else {
+            croppedPreview = nil
+        }
+        savedURL = snap.savedURL
+        needsZap = snap.needsZap
+        peekingOriginal = false
+        statusBanner = snap.statusBanner
+
+        let ud = UserDefaults.standard
+        ud.set(selectedPreset.rawValue, forKey: "cropray.preset")
+        ud.set(customWidth ?? 0, forKey: "cropray.customW")
+        ud.set(customHeight ?? 0, forKey: "cropray.customH")
+        ud.set(customPreserveAspect, forKey: "cropray.preserveAspect")
+        DesktopCropGun.shared.refreshHUD()
+    }
+
+    private func referencedSessionURLs() -> Set<URL> {
+        var keep: Set<URL> = []
+        if let src = sourceURL { keep.insert(src) }
+        if let out = currentResult?.outputURL { keep.insert(out) }
+        for snap in undoStack {
+            if let out = snap.currentResult?.outputURL { keep.insert(out) }
+        }
+        for snap in redoStack {
+            if let out = snap.currentResult?.outputURL { keep.insert(out) }
+        }
+        return keep
+    }
+
+    func undo() {
+        guard let snap = undoStack.popLast() else { return }
+        let wasReframing = isReframing
+        zapTask?.cancel()
+        flashTask?.cancel()
+        zapGeneration &+= 1
+        isZapping = false
+        isReframing = false
+        showChamberFlash = false
+
+        if !wasReframing {
+            redoStack.append(makeSnapshot())
+            if redoStack.count > Self.maxHistoryDepth {
+                redoStack.removeFirst(redoStack.count - Self.maxHistoryDepth)
+            }
+        }
+        applySnapshot(snap)
+        CRSoundEngine.shared.playClick(pitch: 0.92)
+        removeObsoleteSessionOutputs(keeping: referencedSessionURLs())
+    }
+
+    func redo() {
+        guard let snap = redoStack.popLast() else { return }
+        zapTask?.cancel()
+        flashTask?.cancel()
+        zapGeneration &+= 1
+        isZapping = false
+        isReframing = false
+        showChamberFlash = false
+
+        undoStack.append(makeSnapshot())
+        if undoStack.count > Self.maxHistoryDepth {
+            undoStack.removeFirst(undoStack.count - Self.maxHistoryDepth)
+        }
+        applySnapshot(snap)
+        CRSoundEngine.shared.playClick(pitch: 1.08)
+        removeObsoleteSessionOutputs(keeping: referencedSessionURLs())
+    }
 
     var resolvedTargetSize: (width: Int, height: Int)? {
         guard let src = sourcePixelSize else { return nil }
@@ -170,6 +310,7 @@ final class CropRayViewModel {
             return
         }
         guard preset != selectedPreset else { return }
+        pushUndoSnapshot()
         manualFocusCenter = nil
         selectedPreset = preset
     }
@@ -187,6 +328,9 @@ final class CropRayViewModel {
             newH = cleanH
         }
         let changed = (newW != customWidth) || (newH != customHeight) || (preserveAspect != customPreserveAspect) || (selectedPreset != .custom)
+        if changed {
+            pushUndoSnapshot()
+        }
         customWidth = newW
         customHeight = newH
         customPreserveAspect = preserveAspect
@@ -202,11 +346,13 @@ final class CropRayViewModel {
     }
 
     func toggleFocus() {
+        pushUndoSnapshot()
         manualFocusCenter = nil
         selectedFocus = (selectedFocus == .smart) ? .center : .smart
     }
 
     func toggleFormat() {
+        pushUndoSnapshot()
         selectedFormat = (selectedFormat == .jpeg) ? .png : .jpeg
     }
 
@@ -217,6 +363,7 @@ final class CropRayViewModel {
     }
 
     private func removeObsoleteSessionOutputs(keeping keepURLs: Set<URL>) {
+        guard !isZapping && !isReframing else { return }
         let fm = FileManager.default
         let sessionPath = sessionFolder.standardizedFileURL.path
         guard let items = try? fm.contentsOfDirectory(at: sessionFolder, includingPropertiesForKeys: nil) else { return }
@@ -240,9 +387,11 @@ final class CropRayViewModel {
         flashTask?.cancel()
         zapGeneration &+= 1
         isZapping = false
+        isReframing = false
         needsZap = false
         peekingOriginal = false
         showChamberFlash = false
+        clearHistory()
 
         sourceURL = url
         if let cg = CropEngine.loadOrientedImage(from: url) {
@@ -272,7 +421,9 @@ final class CropRayViewModel {
         flashTask?.cancel()
         zapGeneration &+= 1
         let myGen = zapGeneration
+        let previousPeeking = peekingOriginal
         isZapping = true
+        isReframing = false
         peekingOriginal = false
 
         let target = activeTarget
@@ -309,24 +460,23 @@ final class CropRayViewModel {
                 }
                 let preview = NSImage(contentsOf: res.outputURL)
                 await MainActor.run {
-                    guard myGen == self.zapGeneration else {
+                    guard myGen == self.zapGeneration, !Task.isCancelled else {
                         try? FileManager.default.removeItem(at: res.outputURL)
                         return
                     }
+                    self.pushUndoSnapshot(peekingOverride: previousPeeking)
                     self.currentResult = res
                     self.activeFocusCenter = res.appliedFocusCenter
                     self.savedURL = nil
                     self.needsZap = false
                     self.peekingOriginal = false
                     self.croppedPreview = preview
-                    var keep: Set<URL> = [res.outputURL]
-                    if let src = self.sourceURL { keep.insert(src) }
-                    self.removeObsoleteSessionOutputs(keeping: keep)
+                    self.isZapping = false
+                    self.removeObsoleteSessionOutputs(keeping: self.referencedSessionURLs())
                     self.lifetimeCrops += 1
                     UserDefaults.standard.set(self.lifetimeCrops, forKey: "cropray.lifetime")
                     let kb = max(1, res.outputBytes / 1024)
                     self.statusBanner = "\(res.targetWidth)×\(res.targetHeight) · \(kb) KB"
-                    self.isZapping = false
                 }
             } catch {
                 await MainActor.run {
@@ -342,6 +492,13 @@ final class CropRayViewModel {
     /// usando a imagem orientada em cache). Se ainda estiver em `ORIGINAL`, actualiza apenas a posição visual.
     func reframeCurrent(to center: CGPoint) {
         guard let url = sourceURL else { return }
+        if let prev = manualFocusCenter,
+           abs(prev.x - center.x) < 0.0001 && abs(prev.y - center.y) < 0.0001 {
+            return
+        }
+        if !isReframing {
+            pushUndoSnapshot()
+        }
         manualFocusCenter = center
         activeFocusCenter = center
 
@@ -355,6 +512,7 @@ final class CropRayViewModel {
         zapGeneration &+= 1
         let gen = zapGeneration
         isZapping = false
+        isReframing = true
 
         let target = activeTarget
         let focus = selectedFocus
@@ -380,23 +538,23 @@ final class CropRayViewModel {
                 }
                 let preview = NSImage(contentsOf: res.outputURL)
                 await MainActor.run {
-                    guard self.zapGeneration == gen else {
+                    guard self.zapGeneration == gen, !Task.isCancelled else {
                         try? FileManager.default.removeItem(at: res.outputURL)
                         return
                     }
+                    self.isReframing = false
                     self.currentResult = res
                     self.activeFocusCenter = res.appliedFocusCenter
                     self.needsZap = false
                     self.croppedPreview = preview
-                    var keep: Set<URL> = [res.outputURL]
-                    if let src = self.sourceURL { keep.insert(src) }
-                    self.removeObsoleteSessionOutputs(keeping: keep)
+                    self.removeObsoleteSessionOutputs(keeping: self.referencedSessionURLs())
                     let kb = max(1, res.outputBytes / 1024)
                     self.statusBanner = "\(res.targetWidth)×\(res.targetHeight) · \(kb) KB"
                 }
             } catch {
                 await MainActor.run {
                     guard self.zapGeneration == gen else { return }
+                    self.isReframing = false
                     self.statusBanner = error.localizedDescription
                 }
             }
@@ -406,6 +564,9 @@ final class CropRayViewModel {
     /// Duplo clique na moldura: repõe pan manual em silêncio (sem `playZap` nem flash).
     func resetManualFraming() {
         guard manualFocusCenter != nil else { return }
+        if !isReframing {
+            pushUndoSnapshot()
+        }
         manualFocusCenter = nil
 
         guard let url = sourceURL, currentResult != nil else {
@@ -419,6 +580,7 @@ final class CropRayViewModel {
         zapGeneration &+= 1
         let gen = zapGeneration
         isZapping = false
+        isReframing = true
 
         let target = activeTarget
         let focus = selectedFocus
@@ -444,23 +606,23 @@ final class CropRayViewModel {
                 }
                 let preview = NSImage(contentsOf: res.outputURL)
                 await MainActor.run {
-                    guard self.zapGeneration == gen else {
+                    guard self.zapGeneration == gen, !Task.isCancelled else {
                         try? FileManager.default.removeItem(at: res.outputURL)
                         return
                     }
+                    self.isReframing = false
                     self.currentResult = res
                     self.activeFocusCenter = res.appliedFocusCenter
                     self.needsZap = false
                     self.croppedPreview = preview
-                    var keep: Set<URL> = [res.outputURL]
-                    if let src = self.sourceURL { keep.insert(src) }
-                    self.removeObsoleteSessionOutputs(keeping: keep)
+                    self.removeObsoleteSessionOutputs(keeping: self.referencedSessionURLs())
                     let kb = max(1, res.outputBytes / 1024)
                     self.statusBanner = "\(res.targetWidth)×\(res.targetHeight) · \(kb) KB"
                 }
             } catch {
                 await MainActor.run {
                     guard self.zapGeneration == gen else { return }
+                    self.isReframing = false
                     self.statusBanner = error.localizedDescription
                 }
             }
@@ -472,6 +634,7 @@ final class CropRayViewModel {
         zapGeneration &+= 1
         let myGen = zapGeneration
         isZapping = true
+        isReframing = false
         peekingOriginal = false
 
         let target = activeTarget
@@ -493,7 +656,9 @@ final class CropRayViewModel {
                 let out = NSImage(contentsOf: res.outputURL)
                 await MainActor.run {
                     if myGen == self.zapGeneration {
+                        self.clearHistory()
                         self.isZapping = false
+                        self.isReframing = false
                         self.needsZap = false
                         self.peekingOriginal = false
                         self.sourceURL = url
@@ -505,6 +670,7 @@ final class CropRayViewModel {
                         self.currentResult = res
                         self.savedURL = res.outputURL
                         self.croppedPreview = out
+                        self.removeObsoleteSessionOutputs(keeping: self.referencedSessionURLs())
                         self.lifetimeCrops += 1
                         UserDefaults.standard.set(self.lifetimeCrops, forKey: "cropray.lifetime")
                         let kb = max(1, res.outputBytes / 1024)
@@ -626,9 +792,11 @@ final class CropRayViewModel {
         flashTask?.cancel()
         zapGeneration &+= 1
         isZapping = false
+        isReframing = false
         needsZap = false
         peekingOriginal = false
         showChamberFlash = false
+        clearHistory()
         sourceURL = nil
         cachedSourceCGImage = nil
         sourcePixelSize = nil

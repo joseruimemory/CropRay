@@ -65,6 +65,25 @@ struct CropRayApp: App {
                     .keyboardShortcut(.delete, modifiers: .command)
                     .disabled(vm.sourceURL == nil)
             }
+            CommandGroup(replacing: .undoRedo) {
+                Button(NSLocalizedString("Desfazer", comment: "Undo")) {
+                    if let tv = NSApp.keyWindow?.firstResponder as? NSTextView, tv.isEditable {
+                        NSApp.sendAction(Selector(("undo:")), to: nil, from: nil)
+                    } else if !vm.showingCustomSheet && NSApp.keyWindow?.attachedSheet == nil && NSApp.keyWindow?.sheetParent == nil && !(NSApp.keyWindow is NSPanel) {
+                        if vm.canUndo { vm.undo() }
+                    }
+                }
+                .keyboardShortcut("z", modifiers: .command)
+
+                Button(NSLocalizedString("Refazer", comment: "Redo")) {
+                    if let tv = NSApp.keyWindow?.firstResponder as? NSTextView, tv.isEditable {
+                        NSApp.sendAction(Selector(("redo:")), to: nil, from: nil)
+                    } else if !vm.showingCustomSheet && NSApp.keyWindow?.attachedSheet == nil && NSApp.keyWindow?.sheetParent == nil && !(NSApp.keyWindow is NSPanel) {
+                        if vm.canRedo { vm.redo() }
+                    }
+                }
+                .keyboardShortcut("z", modifiers: [.command, .shift])
+            }
             CommandGroup(replacing: .pasteboard) {
                 Button("Cortar") {
                     NSApp.sendAction(#selector(NSText.cut(_:)), to: nil, from: nil)
