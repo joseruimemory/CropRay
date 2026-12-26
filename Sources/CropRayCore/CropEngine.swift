@@ -13,17 +13,17 @@ public enum CropPreset: String, CaseIterable, Identifiable, Sendable {
 
     public var title: String {
         switch self {
-        case .blog: return "BLOGUE"
-        case .square: return "QUADRADO"
-        case .custom: return "PERSONALIZADO"
+        case .blog: return String(localized: "BLOGUE")
+        case .square: return String(localized: "QUADRADO")
+        case .custom: return String(localized: "PERSONALIZADO")
         }
     }
 
     public var displayName: String {
         switch self {
-        case .blog: return "Blogue"
-        case .square: return "Quadrado"
-        case .custom: return "Personalizado"
+        case .blog: return String(localized: "Blogue")
+        case .square: return String(localized: "Quadrado")
+        case .custom: return String(localized: "Personalizado")
         }
     }
 
@@ -130,8 +130,8 @@ public enum CropFocus: String, CaseIterable, Sendable {
 
     public var label: String {
         switch self {
-        case .smart: return "SALIÊNCIA"
-        case .center: return "CENTRO"
+        case .smart: return String(localized: "SALIÊNCIA")
+        case .center: return String(localized: "CENTRO")
         }
     }
 }
@@ -184,9 +184,9 @@ public enum CropError: LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .unreadableImage(let u): return "Não foi possível ler a imagem: \(u.lastPathComponent)"
-        case .renderFailed: return "Falha ao renderizar o recorte exacto."
-        case .writeFailed(let u): return "Não foi possível guardar: \(u.lastPathComponent)"
+        case .unreadableImage(let u): return String(localized: "Não foi possível ler a imagem: \(u.lastPathComponent)")
+        case .renderFailed: return String(localized: "Falha ao renderizar o recorte exacto.")
+        case .writeFailed(let u): return String(localized: "Não foi possível guardar: \(u.lastPathComponent)")
         }
     }
 }

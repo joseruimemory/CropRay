@@ -21,10 +21,17 @@ struct CropRaySnapshot {
     let statusBanner: String?
 }
 
+/// What a key press of Space does in the chamber (contract §7), as in group B (RGB-13).
+enum SpaceKeyAction: Equatable { case toggle, swallow, passThrough }
+
 @Observable
 @MainActor
 final class CropRayViewModel {
     static let maxHistoryDepth = 15
+
+    /// Where the gun keeps its settings (mute, preset, custom size, crop count): the app's own defaults, or a suite
+    /// of the tests' own.
+    let defaults: UserDefaults
 
     private var isBootstrapping = true
     private var isRestoringHistory = false
@@ -32,7 +39,7 @@ final class CropRayViewModel {
     var selectedPreset: CropPreset = .blog {
         didSet {
             guard !isBootstrapping, !isRestoringHistory, oldValue != selectedPreset else { return }
-            UserDefaults.standard.set(selectedPreset.rawValue, forKey: "cropray.preset")
+            defaults.set(selectedPreset.rawValue, forKey: "cropray.preset")
             CRSoundEngine.shared.playClick(pitch: selectedPreset.sonicPitchMultiplier)
             markParametersChangedIfNeeded()
             DesktopCropGun.shared.refreshHUD()
@@ -41,21 +48,21 @@ final class CropRayViewModel {
     var customWidth: Int? = 1600 {
         didSet {
             guard !isBootstrapping, !isRestoringHistory, oldValue != customWidth else { return }
-            UserDefaults.standard.set(customWidth ?? 0, forKey: "cropray.customW")
+            defaults.set(customWidth ?? 0, forKey: "cropray.customW")
             DesktopCropGun.shared.refreshHUD()
         }
     }
     var customHeight: Int? = 1066 {
         didSet {
             guard !isBootstrapping, !isRestoringHistory, oldValue != customHeight else { return }
-            UserDefaults.standard.set(customHeight ?? 0, forKey: "cropray.customH")
+            defaults.set(customHeight ?? 0, forKey: "cropray.customH")
             DesktopCropGun.shared.refreshHUD()
         }
     }
     var customPreserveAspect: Bool = true {
         didSet {
             guard !isBootstrapping, !isRestoringHistory, oldValue != customPreserveAspect else { return }
-            UserDefaults.standard.set(customPreserveAspect, forKey: "cropray.preserveAspect")
+            defaults.set(customPreserveAspect, forKey: "cropray.preserveAspect")
             DesktopCropGun.shared.refreshHUD()
         }
     }
@@ -73,8 +80,13 @@ final class CropRayViewModel {
             markParametersChangedIfNeeded()
         }
     }
+    /// Remembered across launches (`cropray.muted`), as in the rest of the family.
     var isMuted: Bool = false {
-        didSet { CRSoundEngine.shared.isMuted = isMuted }
+        didSet {
+            CRSoundEngine.shared.isMuted = isMuted
+            guard !isBootstrapping, oldValue != isMuted else { return }
+            defaults.set(isMuted, forKey: "cropray.muted")
+        }
     }
 
     var sourceURL: URL?
@@ -92,7 +104,7 @@ final class CropRayViewModel {
     var showChamberFlash: Bool = false
     var flashID = UUID()
     var statusBanner: String?
-    var lifetimeCrops: Int = UserDefaults.standard.integer(forKey: "cropray.lifetime")
+    var lifetimeCrops: Int = 0
 
     // Sheet de medida personalizada (sempre sincronizada por openCustomEditor())
     var showingCustomSheet: Bool = false
@@ -106,6 +118,8 @@ final class CropRayViewModel {
 
     private var isReframing: Bool = false
     private var zapGeneration: UInt64 = 0
+    /// Bumped by every setting change, with or without a result: a render that started on an older revision is stale.
+    private var settingsRevision: UInt64 = 0
     private var zapTask: Task<Void, Never>?
     private var flashTask: Task<Void, Never>?
 
@@ -118,8 +132,11 @@ final class CropRayViewModel {
         return dir
     }()
 
-    init() {
-        let ud = UserDefaults.standard
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        let ud = defaults
+        isMuted = ud.bool(forKey: "cropray.muted")
+        lifetimeCrops = ud.integer(forKey: "cropray.lifetime")
         if let raw = ud.string(forKey: "cropray.preset"), let p = CropPreset(rawValue: raw) {
             self.selectedPreset = p
         }
@@ -146,11 +163,27 @@ final class CropRayViewModel {
     }
 
     var specLine: String {
-        let mode = activeTarget.preserveAspect ? "Proporção" : selectedPreset.displayName
+        let mode = activeTarget.preserveAspect ? String(localized: "Proporção") : selectedPreset.displayName
         return "\(activeTarget.displayLabel) px · \(mode) · \(selectedFormat.label)"
     }
 
     var canZap: Bool { sourceURL != nil }
+
+    /// DESCARREGADA (EMPTY 0/1), as in Raybox: Crop Ray is a single-shot gun. A ZAP (or a Desktop shot) spends the
+    /// charge, and the result on screen is what these settings give; dragging the photo inside the crop re-renders it
+    /// silently (`reframeCurrent`) and leaves the chamber spent too. It re-arms when a setting changes, another image
+    /// is loaded, or Undo/Redo brings back a state that still needs its ZAP.
+    var isChamberSpent: Bool { currentResult != nil && !needsZap && !isZapping }
+
+    /// The trigger (ZAP button, ⌘↩): fires when armed, dry-fires on a spent chamber (no repeated ZAP).
+    func pullTrigger() {
+        guard canZap else { return }
+        if isChamberSpent {
+            CRSoundEngine.shared.playEmptyClick()
+            return
+        }
+        zapCurrent()
+    }
     var hasResult: Bool { currentResult != nil }
     var canUndo: Bool { !undoStack.isEmpty }
     var canRedo: Bool { !redoStack.isEmpty }
@@ -209,7 +242,7 @@ final class CropRayViewModel {
         peekingOriginal = false
         statusBanner = snap.statusBanner
 
-        let ud = UserDefaults.standard
+        let ud = defaults
         ud.set(selectedPreset.rawValue, forKey: "cropray.preset")
         ud.set(customWidth ?? 0, forKey: "cropray.customW")
         ud.set(customHeight ?? 0, forKey: "cropray.customH")
@@ -288,10 +321,11 @@ final class CropRayViewModel {
     }
 
     private func markParametersChangedIfNeeded() {
+        settingsRevision &+= 1
         if currentResult != nil {
             needsZap = true
             savedURL = nil
-            statusBanner = "Parâmetros alterados · carrega ZAP"
+            statusBanner = String(localized: "Parâmetros alterados · carrega ZAP")
         }
     }
 
@@ -356,6 +390,14 @@ final class CropRayViewModel {
         selectedFormat = (selectedFormat == .jpeg) ? .png : .jpeg
     }
 
+    /// What Space does in the chamber (contract §7): with a result it switches to the original and back; with none
+    /// it does nothing, and it never reaches the focused button, which could be the ZAP trigger (RGA2-09, as RGB-13 in
+    /// group B). Other windows, modified Space, a focused text field and the aiming Desktop gun keep their own Space.
+    static func spaceKeyAction(isPlainSpace: Bool, inMainWindow: Bool, textHasFocus: Bool, hasResult: Bool) -> SpaceKeyAction {
+        guard isPlainSpace, inMainWindow, !textHasFocus else { return .passThrough }
+        return hasResult ? .toggle : .swallow
+    }
+
     func togglePeekOriginal() {
         guard currentResult != nil else { return }
         peekingOriginal.toggle()
@@ -380,7 +422,7 @@ final class CropRayViewModel {
         guard url.isFileURL,
               let ut = UTType(filenameExtension: url.pathExtension),
               ut.conforms(to: .image) else {
-            statusBanner = "Ficheiro não é imagem"
+            statusBanner = String(localized: "Ficheiro não é imagem")
             return
         }
         zapTask?.cancel()
@@ -421,6 +463,7 @@ final class CropRayViewModel {
         flashTask?.cancel()
         zapGeneration &+= 1
         let myGen = zapGeneration
+        let revision = settingsRevision
         let previousPeeking = peekingOriginal
         isZapping = true
         isReframing = false
@@ -468,15 +511,18 @@ final class CropRayViewModel {
                     self.currentResult = res
                     self.activeFocusCenter = res.appliedFocusCenter
                     self.savedURL = nil
-                    self.needsZap = false
+                    // A setting changed while the ZAP was in flight is not in this result: stay armed.
+                    self.needsZap = self.settingsRevision != revision
                     self.peekingOriginal = false
                     self.croppedPreview = preview
                     self.isZapping = false
                     self.removeObsoleteSessionOutputs(keeping: self.referencedSessionURLs())
                     self.lifetimeCrops += 1
-                    UserDefaults.standard.set(self.lifetimeCrops, forKey: "cropray.lifetime")
+                    self.defaults.set(self.lifetimeCrops, forKey: "cropray.lifetime")
                     let kb = max(1, res.outputBytes / 1024)
-                    self.statusBanner = "\(res.targetWidth)×\(res.targetHeight) · \(kb) KB"
+                    self.statusBanner = self.needsZap
+                        ? String(localized: "Parâmetros alterados · carrega ZAP")
+                        : "\(res.targetWidth)×\(res.targetHeight) · \(kb) KB"
                 }
             } catch {
                 await MainActor.run {
@@ -501,8 +547,17 @@ final class CropRayViewModel {
         }
         manualFocusCenter = center
         activeFocusCenter = center
+        settingsRevision &+= 1 // a ZAP already rendering has the old framing (it must not leave the chamber spent)
 
         guard currentResult != nil else {
+            CRSoundEngine.shared.playClick(pitch: 1.04)
+            return
+        }
+        // A parameter changed since the last shot: the drag only moves the framing and the chamber stays armed, so the
+        // new parameters are never applied silently; the trigger renders both. The silent re-render below is for
+        // unchanged parameters only (group A audit, RGA-10).
+        guard !needsZap else {
+            cancelSilentReRender()
             CRSoundEngine.shared.playClick(pitch: 1.04)
             return
         }
@@ -511,6 +566,7 @@ final class CropRayViewModel {
         zapTask?.cancel()
         zapGeneration &+= 1
         let gen = zapGeneration
+        let revision = settingsRevision
         isZapping = false
         isReframing = true
 
@@ -545,20 +601,33 @@ final class CropRayViewModel {
                     self.isReframing = false
                     self.currentResult = res
                     self.activeFocusCenter = res.appliedFocusCenter
-                    self.needsZap = false
+                    // A setting changed while the re-render was in flight is not in this crop: stay armed.
+                    self.needsZap = self.settingsRevision != revision
                     self.croppedPreview = preview
                     self.removeObsoleteSessionOutputs(keeping: self.referencedSessionURLs())
                     let kb = max(1, res.outputBytes / 1024)
-                    self.statusBanner = "\(res.targetWidth)×\(res.targetHeight) · \(kb) KB"
+                    self.statusBanner = self.needsZap
+                        ? String(localized: "Parâmetros alterados · carrega ZAP")
+                        : "\(res.targetWidth)×\(res.targetHeight) · \(kb) KB"
                 }
             } catch {
                 await MainActor.run {
                     guard self.zapGeneration == gen else { return }
                     self.isReframing = false
+                    self.needsZap = true // the old crop stays on screen and is not this framing: re-arm
                     self.statusBanner = error.localizedDescription
                 }
             }
         }
+    }
+
+    /// Drops a silent re-render still in flight: it carries an older framing, and its result must not replace the
+    /// framing the user has just set while the chamber is armed.
+    private func cancelSilentReRender() {
+        guard isReframing else { return }
+        zapTask?.cancel()
+        zapGeneration &+= 1
+        isReframing = false
     }
 
     /// Duplo clique na moldura: repõe pan manual em silêncio (sem `playZap` nem flash).
@@ -568,8 +637,12 @@ final class CropRayViewModel {
             pushUndoSnapshot()
         }
         manualFocusCenter = nil
+        settingsRevision &+= 1 // a ZAP already rendering has the old framing (it must not leave the chamber spent)
 
-        guard let url = sourceURL, currentResult != nil else {
+        // No result yet, or a parameter changed since the last shot (RGA-10, as in `reframeCurrent`): no silent
+        // re-render; the automatic focus is found by the next ZAP.
+        guard let url = sourceURL, currentResult != nil, !needsZap else {
+            cancelSilentReRender()
             activeFocusCenter = CGPoint(x: 0.5, y: 0.5)
             CRSoundEngine.shared.playClick(pitch: 0.96)
             return
@@ -579,6 +652,7 @@ final class CropRayViewModel {
         zapTask?.cancel()
         zapGeneration &+= 1
         let gen = zapGeneration
+        let revision = settingsRevision
         isZapping = false
         isReframing = true
 
@@ -613,16 +687,20 @@ final class CropRayViewModel {
                     self.isReframing = false
                     self.currentResult = res
                     self.activeFocusCenter = res.appliedFocusCenter
-                    self.needsZap = false
+                    // A setting changed while the re-render was in flight is not in this crop: stay armed.
+                    self.needsZap = self.settingsRevision != revision
                     self.croppedPreview = preview
                     self.removeObsoleteSessionOutputs(keeping: self.referencedSessionURLs())
                     let kb = max(1, res.outputBytes / 1024)
-                    self.statusBanner = "\(res.targetWidth)×\(res.targetHeight) · \(kb) KB"
+                    self.statusBanner = self.needsZap
+                        ? String(localized: "Parâmetros alterados · carrega ZAP")
+                        : "\(res.targetWidth)×\(res.targetHeight) · \(kb) KB"
                 }
             } catch {
                 await MainActor.run {
                     guard self.zapGeneration == gen else { return }
                     self.isReframing = false
+                    self.needsZap = true // the old crop stays on screen and is not this framing: re-arm
                     self.statusBanner = error.localizedDescription
                 }
             }
@@ -633,6 +711,7 @@ final class CropRayViewModel {
         zapTask?.cancel()
         zapGeneration &+= 1
         let myGen = zapGeneration
+        let revision = settingsRevision
         isZapping = true
         isReframing = false
         peekingOriginal = false
@@ -659,7 +738,8 @@ final class CropRayViewModel {
                         self.clearHistory()
                         self.isZapping = false
                         self.isReframing = false
-                        self.needsZap = false
+                        // A setting changed while the shot was in flight is not in this result: stay armed.
+                        self.needsZap = self.settingsRevision != revision
                         self.peekingOriginal = false
                         self.sourceURL = url
                         self.cachedSourceCGImage = oriented
@@ -672,9 +752,11 @@ final class CropRayViewModel {
                         self.croppedPreview = out
                         self.removeObsoleteSessionOutputs(keeping: self.referencedSessionURLs())
                         self.lifetimeCrops += 1
-                        UserDefaults.standard.set(self.lifetimeCrops, forKey: "cropray.lifetime")
+                        self.defaults.set(self.lifetimeCrops, forKey: "cropray.lifetime")
                         let kb = max(1, res.outputBytes / 1024)
-                        self.statusBanner = "\(res.targetWidth)×\(res.targetHeight) · \(kb) KB"
+                        self.statusBanner = self.needsZap
+                            ? String(localized: "Parâmetros alterados · carrega ZAP")
+                            : "\(res.targetWidth)×\(res.targetHeight) · \(kb) KB"
                     }
                     completion(.success(res))
                 }
@@ -721,7 +803,7 @@ final class CropRayViewModel {
         pb.clearContents()
         pb.writeObjects([img])
         CRSoundEngine.shared.playClick(pitch: 1.08)
-        statusBanner = "Copiado para a área de transferência"
+        statusBanner = String(localized: "Copiado para a área de transferência")
     }
 
     private func realFormat(for res: CropResult) -> CropFormat {
@@ -753,9 +835,9 @@ final class CropRayViewModel {
             try data.write(to: dest, options: .atomic)
             savedURL = dest
             CRSoundEngine.shared.playClick(pitch: 1.12)
-            statusBanner = "Guardado: \(dest.lastPathComponent)"
+            statusBanner = String(localized: "Guardado: \(dest.lastPathComponent)")
         } catch {
-            statusBanner = "Erro ao guardar: \(error.localizedDescription)"
+            statusBanner = String(localized: "Erro ao guardar: \(error.localizedDescription)")
         }
     }
 
@@ -784,9 +866,9 @@ final class CropRayViewModel {
                 try data.write(to: dst, options: .atomic)
                 savedURL = dst
                 CRSoundEngine.shared.playClick(pitch: 1.12)
-                statusBanner = "Guardado: \(dst.lastPathComponent)"
+                statusBanner = String(localized: "Guardado: \(dst.lastPathComponent)")
             } catch {
-                statusBanner = "Erro ao guardar: \(error.localizedDescription)"
+                statusBanner = String(localized: "Erro ao guardar: \(error.localizedDescription)")
             }
         }
     }

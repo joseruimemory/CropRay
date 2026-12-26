@@ -217,26 +217,31 @@ struct CRKeycapButtonStyle: ButtonStyle {
 }
 
 struct CRZapTriggerButtonStyle: ButtonStyle {
+    /// DESCARREGADA: the chamber is spent; the trigger still answers (dry fire) but no longer looks live.
+    var isSpent: Bool = false
+
     func makeBody(configuration: Configuration) -> some View {
-        BodyView(configuration: configuration)
+        BodyView(configuration: configuration, isSpent: isSpent)
     }
 
     private struct BodyView: View {
         let configuration: Configuration
+        let isSpent: Bool
         @Environment(\.isEnabled) private var isEnabled
         @State private var isHovered = false
 
         var body: some View {
+            let isLive = isEnabled && !isSpent
             configuration.label
                 .font(.system(size: 12, weight: .bold, design: .monospaced))
                 .tracking(1.0)
-                .foregroundColor(isEnabled ? Color(red: 0.965, green: 0.965, blue: 0.957) : CRTheme.inkMuted)
+                .foregroundColor(isLive ? Color(red: 0.965, green: 0.965, blue: 0.957) : CRTheme.inkMuted)
                 .padding(.horizontal, 14)
                 .frame(height: 36)
                 .background(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .fill(
-                            !isEnabled
+                            !isLive
                                 ? CRTheme.recess
                                 : (configuration.isPressed ? CRTheme.rayVermilionPressed : CRTheme.rayVermilion)
                         )
@@ -244,11 +249,11 @@ struct CRZapTriggerButtonStyle: ButtonStyle {
                 .overlay(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .strokeBorder(
-                            isEnabled ? Color.black.opacity(0.24) : CRTheme.hairlineStrong,
+                            isLive ? Color.black.opacity(0.24) : CRTheme.hairlineStrong,
                             lineWidth: 1
                         )
                 )
-                .scaleEffect(configuration.isPressed ? 0.97 : (isHovered && isEnabled ? 1.015 : 1.0))
+                .scaleEffect(configuration.isPressed ? 0.97 : (isHovered && isLive ? 1.015 : 1.0))
                 .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
                 .animation(.easeOut(duration: 0.12), value: isHovered)
                 .onHover { isHovered = $0 }

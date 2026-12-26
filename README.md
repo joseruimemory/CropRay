@@ -1,4 +1,4 @@
-# Crop Ray (`v0.1.0`)
+# Crop Ray (`v0.2.0`)
 
 Exact-dimension retro-futuristic desktop ray gun for macOS — part of the **Arsenal Ray Guns** family (`Mk.IV Flash Atomic Ray`).
 

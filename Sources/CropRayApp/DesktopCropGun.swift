@@ -55,10 +55,10 @@ final class DesktopCropGun {
             defer { alertOpen = false }
             NSApp.activate(ignoringOtherApps: true)
             let alert = NSAlert()
-            alert.messageText = "A pistola precisa de Acessibilidade"
-            alert.informativeText = "Para saber que imagem está sob a mira, activa o Crop Ray em Definições do Sistema › Privacidade e Segurança › Acessibilidade e prime ⌥⌘C novamente."
-            alert.addButton(withTitle: "Abrir Definições do Sistema")
-            alert.addButton(withTitle: "Cancelar")
+            alert.messageText = String(localized: "A pistola precisa de Acessibilidade")
+            alert.informativeText = String(localized: "Para saber que imagem está sob a mira, activa o Crop Ray em Definições do Sistema › Privacidade e Segurança › Acessibilidade e prime ⌥⌘C novamente.")
+            alert.addButton(withTitle: String(localized: "Abrir Definições do Sistema"))
+            alert.addButton(withTitle: String(localized: "Cancelar"))
             if alert.runModal() == .alertFirstButtonReturn,
                let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
                 NSWorkspace.shared.open(url)
@@ -179,7 +179,7 @@ final class DesktopCropGun {
                         CRLaserFX.showTelemetryPill(at: point, text: label)
                         if self.aiming && gen == self.generation {
                             (self.windows.first(where: { $0.frame.contains(point) })?.contentView as? CRAimView)?
-                                .tell("Cortado: \(label)", isError: false)
+                                .tell(String(localized: "Cortado: \(label)"), isError: false)
                         }
                     case .failure(let err):
                         CRLaserFX.showTelemetryPill(at: point, text: err.localizedDescription)
@@ -216,16 +216,16 @@ final class DesktopCropGun {
         var found: AXUIElement?
         guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &found) == .success,
               let hit = found else {
-            return (nil, "Nada sob a mira (Acessibilidade não respondeu).")
+            return (nil, String(localized: "Nada sob a mira (Acessibilidade não respondeu)."))
         }
         AXUIElementSetMessagingTimeout(hit, 0.5)
 
         var pid: pid_t = 0
         AXUIElementGetPid(hit, &pid)
         let app = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? "?"
-        let notAPicture = "Isto não é uma imagem no Finder."
+        let notAPicture = String(localized: "Isto não é uma imagem no Finder.")
         guard app == "com.apple.finder" else { return (nil, notAPicture) }
-        let twoPictures = "Mais do que uma imagem aqui: aponta para a imagem."
+        let twoPictures = String(localized: "Mais do que uma imagem aqui: aponta para a imagem.")
 
         var chain: [AXUIElement] = []
         var next: AXUIElement? = hit
@@ -547,7 +547,7 @@ final class CRAimView: NSView {
 
         let target = DesktopCropGun.shared.viewModel?.activeTarget ?? CropPreset.blog.target
         let titleStr = "CROP RAY · \(target.displayLabel)" as NSString
-        let hintStr = "Clica numa imagem · 1/2/3 formato · Esc pousa" as NSString
+        let hintStr = String(localized: "Clica numa imagem · 1/2/3 formato · Esc pousa") as NSString
         let titleAttrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .bold),
             .foregroundColor: bone, .kern: 1.1

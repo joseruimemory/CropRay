@@ -12,5 +12,7 @@ let package = Package(
         .target(name: "CropRayCore"),
         .executableTarget(name: "CropRayApp", dependencies: ["CropRayCore"]),
         .testTarget(name: "CropRayCoreTests", dependencies: ["CropRayCore"]),
+        // The window app's own behaviour (chamber, sound, rendering), tested through the executable target.
+        .testTarget(name: "CropRayAppTests", dependencies: ["CropRayApp"]),
     ]
 )

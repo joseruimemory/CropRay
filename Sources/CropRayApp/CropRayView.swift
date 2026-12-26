@@ -219,7 +219,7 @@ struct CropRayView: View {
                                     .fill(CRTheme.rayAmber)
                                     .frame(width: 6, height: 6)
                                 if let src = vm.sourcePixelSize {
-                                    Text("ORIGINAL · \(src.width)×\(src.height)")
+                                    Text("ORIGINAL · \(String(src.width))×\(String(src.height))")
                                         .font(.system(size: 9.2, weight: .bold, design: .monospaced))
                                         .foregroundColor(.white)
                                 } else {
@@ -233,10 +233,10 @@ struct CropRayView: View {
                             .background(Capsule().fill(Color.black.opacity(0.68)))
                         } else if let res = vm.currentResult {
                             let modeTag: String = {
-                                if liveDragFocus != nil || res.usedManualFocus { return "MANUAL" }
-                                return res.usedSaliency ? "SALIÊNCIA" : "CENTRO"
+                                if liveDragFocus != nil || res.usedManualFocus { return String(localized: "MANUAL") }
+                                return res.usedSaliency ? String(localized: "SALIÊNCIA") : String(localized: "CENTRO")
                             }()
-                            Text("\(res.targetWidth)×\(res.targetHeight) · \(modeTag)")
+                            Text("\(String(res.targetWidth))×\(String(res.targetHeight)) · \(modeTag)")
                                 .font(.system(size: 9.5, weight: .bold, design: .monospaced))
                                 .foregroundColor(.white)
                                 .padding(.horizontal, 8)
@@ -466,7 +466,7 @@ struct CropRayView: View {
                     .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(CRTheme.hairlineStrong, lineWidth: 0.9))
                 }
                 .buttonStyle(.plain)
-                .help("Alternar formato de saída entre JPG 90% e PNG")
+                .help(String(localized: "Alternar formato de saída entre JPG \(90)% e PNG")) // 90 as an argument: the % stays literal
             }
 
             Spacer().frame(height: 16)
@@ -537,7 +537,7 @@ struct CropRayView: View {
                     .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
                     .tracking(0.9)
                     .foregroundColor(vm.needsZap ? CRTheme.rayAmber : CRTheme.inkMuted)
-                Text(vm.statusBanner ?? (vm.lifetimeCrops == 0 ? "Pronto" : "\(vm.lifetimeCrops) prontos"))
+                Text(vm.statusBanner ?? (vm.lifetimeCrops == 0 ? String(localized: "Pronto") : String(localized: "\(vm.lifetimeCrops) prontos")))
                     .font(.system(size: vm.needsZap ? 9.5 : 10.5, weight: .medium, design: .monospaced))
                     .foregroundColor(vm.needsZap ? CRTheme.rayAmber : CRTheme.ink)
                     .lineLimit(vm.needsZap ? 2 : 1)
@@ -550,20 +550,30 @@ struct CropRayView: View {
             .help("Clica para definir largura × altura personalizada (⌘K)")
 
             Button {
-                vm.zapCurrent()
+                vm.pullTrigger()
             } label: {
                 HStack(spacing: 5) {
-                    Image(systemName: vm.isZapping ? "sparkles" : "bolt.fill")
-                        .font(.system(size: 11, weight: .bold))
-                    Text(vm.isZapping ? "A CORTAR…" : "ZAP!")
+                    if vm.isChamberSpent {
+                        // DESCARREGADA (EMPTY 0/1), as on Raybox's trigger.
+                        Text(verbatim: "0/1")
+                            .font(.system(size: 10, weight: .black, design: .monospaced))
+                        Text("DESCARREGADA")
+                            .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                    } else {
+                        Image(systemName: vm.isZapping ? "sparkles" : "bolt.fill")
+                            .font(.system(size: 11, weight: .bold))
+                        Text(vm.isZapping ? "A CORTAR…" : "ZAP!")
+                    }
                 }
+                .lineLimit(1)
+                .minimumScaleFactor(0.72)
                 .frame(maxWidth: .infinity)
             }
-            .buttonStyle(CRZapTriggerButtonStyle())
+            .buttonStyle(CRZapTriggerButtonStyle(isSpent: vm.isChamberSpent))
             .frame(width: CRTheme.twoColWidth)
             .disabled(!vm.canZap)
             .keyboardShortcut(.return, modifiers: .command)
-            .help("Executar recorte exacto (⌘↩)")
+            .help(vm.isChamberSpent ? "Descarregada: afina um parâmetro ou carrega outra imagem para voltar a disparar (⌘↩)" : "Executar recorte exacto (⌘↩)")
         }
         .padding(.horizontal, CRTheme.margin)
         .frame(height: 60)
@@ -578,7 +588,7 @@ struct CropRayView: View {
                     .foregroundColor(CRTheme.ink)
                 Spacer()
                 if let src = vm.sourcePixelSize {
-                    Text("Orig: \(src.width)×\(src.height)")
+                    Text("Orig: \(String(src.width))×\(String(src.height))")
                         .font(.system(size: 9.5, design: .monospaced))
                         .foregroundColor(CRTheme.inkMuted)
                 }

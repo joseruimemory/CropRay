@@ -22,25 +22,23 @@ struct CropRayApp: App {
                         }
                     }
                     if let window = NSApp.windows.first(where: { $0.canBecomeMain }) {
-                        window.titlebarAppearsTransparent = true
-                        window.titleVisibility = .hidden
-                        window.styleMask.remove(.fullSizeContentView)
-                        window.backgroundColor = CRTheme.nsChassis
-                        window.isMovableByWindowBackground = true
+                        CropRayDelegate.styleChamber(window)
                     }
                     if spaceMonitor == nil {
                         spaceMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak vm] event in
-                            guard let vm,
-                                  Int(event.keyCode) == kVK_Space,
-                                  event.modifierFlags.intersection([.command, .option, .control]).isEmpty,
-                                  !DesktopCropGun.shared.aiming,
-                                  !vm.showingCustomSheet,
-                                  !(NSApp.keyWindow?.firstResponder is NSTextView),
-                                  vm.currentResult != nil else {
-                                return event
+                            guard let vm else { return event }
+                            switch CropRayViewModel.spaceKeyAction(
+                                isPlainSpace: Int(event.keyCode) == kVK_Space
+                                    && event.modifierFlags.intersection([.command, .option, .control]).isEmpty,
+                                inMainWindow: NSApp.keyWindow?.canBecomeMain == true && !DesktopCropGun.shared.aiming
+                                    && !vm.showingCustomSheet,
+                                textHasFocus: NSApp.keyWindow?.firstResponder is NSTextView,
+                                hasResult: vm.currentResult != nil
+                            ) {
+                            case .toggle: vm.togglePeekOriginal(); return nil
+                            case .swallow: return nil
+                            case .passThrough: return event
                             }
-                            vm.togglePeekOriginal()
-                            return nil
                         }
                     }
                 }
@@ -66,7 +64,7 @@ struct CropRayApp: App {
                     .disabled(vm.sourceURL == nil)
             }
             CommandGroup(replacing: .undoRedo) {
-                Button(NSLocalizedString("Desfazer", comment: "Undo")) {
+                Button(String(localized: "Desfazer", comment: "Undo")) {
                     if let tv = NSApp.keyWindow?.firstResponder as? NSTextView, tv.isEditable {
                         NSApp.sendAction(Selector(("undo:")), to: nil, from: nil)
                     } else if !vm.showingCustomSheet && NSApp.keyWindow?.attachedSheet == nil && NSApp.keyWindow?.sheetParent == nil && !(NSApp.keyWindow is NSPanel) {
@@ -75,7 +73,7 @@ struct CropRayApp: App {
                 }
                 .keyboardShortcut("z", modifiers: .command)
 
-                Button(NSLocalizedString("Refazer", comment: "Redo")) {
+                Button(String(localized: "Refazer", comment: "Redo")) {
                     if let tv = NSApp.keyWindow?.firstResponder as? NSTextView, tv.isEditable {
                         NSApp.sendAction(Selector(("redo:")), to: nil, from: nil)
                     } else if !vm.showingCustomSheet && NSApp.keyWindow?.attachedSheet == nil && NSApp.keyWindow?.sheetParent == nil && !(NSApp.keyWindow is NSPanel) {
@@ -143,6 +141,24 @@ struct CropRayApp: App {
 }
 
 final class CropRayDelegate: NSObject, NSApplicationDelegate {
+    /// The chamber's look: the title hidden, the chassis colour, the content below the title bar, and the window dragged by
+    /// its background. (The transparent bar asked for here SwiftUI turns back off a moment later, on the scene's window, as
+    /// it always has.) By now SwiftUI has put the window at its saved frame, with the full-size content style. Taking that
+    /// style away keeps the content rectangle, so AppKit grows the window by the title bar (512 → 544 pt), and the
+    /// `.contentSize` scene then trims it from the bottom: the window rose 32 pt on every launch, until it reached the menu
+    /// bar (RGA3-02). The frame goes back to what it was, so the window opens where it was left, at the same size and with
+    /// the content where it always was.
+    @MainActor
+    static func styleChamber(_ win: NSWindow) {
+        let frame = win.frame
+        win.titlebarAppearsTransparent = true
+        win.titleVisibility = .hidden
+        win.styleMask.remove(.fullSizeContentView)
+        win.setFrame(frame, display: true)
+        win.backgroundColor = CRTheme.nsChassis
+        win.isMovableByWindowBackground = true
+    }
+
     private var pendingURLs: [URL] = []
     var onOpenURLs: (([URL]) -> Void)? {
         didSet {
